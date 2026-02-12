@@ -1,0 +1,371 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>マンダラート - 目標達成シート</title>
+    
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    
+    <!-- React & ReactDOM -->
+    <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+    <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+    
+    <!-- Babel (for JSX) -->
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+
+    <!-- html2canvas & jsPDF (For Export) -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+
+    <!-- Lucide Icons -->
+    <script src="https://unpkg.com/lucide@latest"></script>
+
+    <style>
+        body {
+            background-color: #f3f4f6;
+            font-family: 'Helvetica Neue', Arial, 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', Meiryo, sans-serif;
+        }
+        /* グリッドの微調整 */
+        .mandalart-grid {
+            display: grid;
+            grid-template-columns: repeat(3, 1fr);
+            gap: 8px;
+            max-width: 1000px;
+            margin: 0 auto;
+            aspect-ratio: 1 / 1;
+        }
+        .sub-grid {
+            display: grid;
+            grid-template-columns: repeat(3, 1fr);
+            gap: 2px;
+            border: 2px solid #e5e7eb;
+            background-color: #fff;
+            border-radius: 4px;
+            overflow: hidden;
+        }
+        .cell {
+            position: relative;
+            width: 100%;
+            height: 100%;
+            min-height: 60px; 
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+        .cell textarea {
+            width: 100%;
+            height: 100%;
+            border: none;
+            resize: none;
+            text-align: center;
+            padding: 4px;
+            font-size: 12px;
+            line-height: 1.4;
+            background: transparent;
+            outline: none;
+            overflow: hidden;
+        }
+        .cell textarea:focus {
+            background-color: #eff6ff;
+        }
+        /* 中央のグリッド（親テーマ） */
+        .center-grid {
+            border: 3px solid #f59e0b; /* Amber-500 */
+        }
+        .center-grid .cell {
+            background-color: #fffbeb; /* Amber-50 */
+        }
+        .center-grid .center-cell {
+            background-color: #fcd34d; /* Amber-300 */
+            font-weight: bold;
+            font-size: 14px;
+        }
+        
+        /* 周囲のグリッドの中心セル（サブテーマ） */
+        .outer-center-cell {
+            background-color: #fff7ed; /* Orange-50 */
+            font-weight: bold;
+            color: #d97706;
+        }
+
+        /* 印刷/PDF化時のための調整 */
+        @media print {
+            .no-print { display: none; }
+            .mandalart-grid { width: 100%; max-width: none; }
+        }
+    </style>
+</head>
+<body>
+    <div id="root"></div>
+
+    <script type="text/babel">
+        const { useState, useEffect, useRef } = React;
+
+        const App = () => {
+            // 9つのグリッド × 9つのセル = 81マスのデータ
+            // 構造: grids[gridIndex][cellIndex]
+            // gridIndex: 0-8 (左上から右下へ)
+            // cellIndex: 0-8 (各グリッド内の左上から右下へ)
+            // gridIndex 4 が中央の大テーマグリッド
+            // 各グリッドの cellIndex 4 がそのグリッドの中心
+            const [grids, setGrids] = useState(() => {
+                const initial = Array(9).fill(null).map(() => Array(9).fill(''));
+                return initial;
+            });
+
+            const mandalartRef = useRef(null);
+            const [isExporting, setIsExporting] = useState(false);
+
+            // 中央グリッドの周囲セルと、外側グリッドの中心セルのマッピング
+            // CenterGrid(4)のCell(i) <==> OuterGrid(i)のCenterCell(4)
+            // ただし、CenterGridの中心(4,4)は除く
+            const syncCells = (newGrids, sourceGridIdx, sourceCellIdx, value) => {
+                const updated = [...newGrids];
+                
+                // 1. 中央グリッド(4)の周囲セルを変更した場合 -> 対応する外側グリッドの中心(4)に反映
+                if (sourceGridIdx === 4 && sourceCellIdx !== 4) {
+                    const targetGridIdx = sourceCellIdx; // 位置関係が一致するように設計
+                    updated[targetGridIdx][4] = value; 
+                }
+                
+                // 2. 外側グリッドの中心(4)を変更した場合 -> 中央グリッド(4)の対応セルに反映
+                if (sourceGridIdx !== 4 && sourceCellIdx === 4) {
+                    const targetCellIdx = sourceGridIdx;
+                    updated[4][targetCellIdx] = value;
+                }
+
+                return updated;
+            };
+
+            const handleChange = (gridIdx, cellIdx, value) => {
+                const newGrids = JSON.parse(JSON.stringify(grids));
+                newGrids[gridIdx][cellIdx] = value;
+                
+                // 連動処理
+                const syncedGrids = syncCells(newGrids, gridIdx, cellIdx, value);
+                setGrids(syncedGrids);
+            };
+
+            const handleClear = () => {
+                if (confirm('全ての入力内容を消去しますか？')) {
+                    setGrids(Array(9).fill(null).map(() => Array(9).fill('')));
+                }
+            };
+
+            // 画像保存 (PNG)
+            const saveAsImage = async () => {
+                if (!mandalartRef.current) return;
+                setIsExporting(true);
+                
+                try {
+                    // レイアウト崩れを防ぐため、強制的に高さを確保して描画
+                    const canvas = await html2canvas(mandalartRef.current, {
+                        scale: 2, // 高解像度
+                        useCORS: true,
+                        backgroundColor: "#f3f4f6"
+                    });
+                    
+                    const image = canvas.toDataURL("image/png");
+                    const link = document.createElement("a");
+                    link.href = image;
+                    link.download = "mandalart.png";
+                    link.click();
+                } catch (error) {
+                    console.error("Export failed", error);
+                    alert("保存に失敗しました");
+                } finally {
+                    setIsExporting(false);
+                }
+            };
+
+            // PDF保存
+            const saveAsPDF = async () => {
+                if (!mandalartRef.current) return;
+                setIsExporting(true);
+
+                try {
+                    const canvas = await html2canvas(mandalartRef.current, {
+                        scale: 3, // 文字をくっきりさせるために高倍率
+                        useCORS: true,
+                        backgroundColor: "#ffffff" // PDF背景は白
+                    });
+
+                    const imgData = canvas.toDataURL('image/png');
+                    
+                    // A4 横向き (Landscape)
+                    const { jsPDF } = window.jspdf;
+                    const doc = new jsPDF({
+                        orientation: 'landscape',
+                        unit: 'mm',
+                        format: 'a4'
+                    });
+
+                    const pdfWidth = doc.internal.pageSize.getWidth();
+                    const pdfHeight = doc.internal.pageSize.getHeight();
+                    
+                    // 画像のアスペクト比を維持してPDF中央に配置
+                    const imgProps = doc.getImageProperties(imgData);
+                    const ratio = imgProps.width / imgProps.height;
+                    
+                    let imgWidth = pdfWidth - 20; // 余白
+                    let imgHeight = imgWidth / ratio;
+
+                    if (imgHeight > pdfHeight - 20) {
+                        imgHeight = pdfHeight - 20;
+                        imgWidth = imgHeight * ratio;
+                    }
+
+                    const x = (pdfWidth - imgWidth) / 2;
+                    const y = (pdfHeight - imgHeight) / 2;
+
+                    doc.addImage(imgData, 'PNG', x, y, imgWidth, imgHeight);
+                    doc.save('mandalart.pdf');
+
+                } catch (error) {
+                    console.error("PDF Export failed", error);
+                    alert("PDF作成に失敗しました");
+                } finally {
+                    setIsExporting(false);
+                }
+            };
+
+            // テキスト形式でコピー
+            const copyAsText = () => {
+                const centerGrid = grids[4];
+                const mainGoal = centerGrid[4] || "(未設定)";
+                
+                let textOutput = `■ メイン目標: ${mainGoal}\n\n`;
+                
+                // 中央以外のグリッドを順番に出力（0,1,2,3,5,6,7,8）
+                const targetGrids = [0, 1, 2, 3, 5, 6, 7, 8];
+                
+                targetGrids.forEach((gIdx) => {
+                    const subGrid = grids[gIdx];
+                    const subGoal = subGrid[4] || "(未設定)";
+                    
+                    // サブテーマ見出し
+                    textOutput += `【${subGoal}】\n`;
+                    
+                    // サブテーマ内の項目（中心以外）
+                    subGrid.forEach((cell, cIdx) => {
+                        // 空白でない項目のみ出力
+                        if (cIdx !== 4 && cell.trim() !== "") {
+                            textOutput += `  ・${cell}\n`;
+                        }
+                    });
+                    textOutput += "\n";
+                });
+
+                // クリップボードにコピーするための処理
+                // (iframe環境等でも動作しやすい execCommand を使用)
+                const textArea = document.createElement("textarea");
+                textArea.value = textOutput;
+                document.body.appendChild(textArea);
+                textArea.select();
+                try {
+                    document.execCommand('copy');
+                    alert("テキスト形式でクリップボードにコピーしました！\nメモ帳などに貼り付けられます。");
+                } catch (err) {
+                    console.error('Copy failed', err);
+                    alert("コピーに失敗しました。");
+                }
+                document.body.removeChild(textArea);
+            };
+
+            // アイコン描画用コンポーネント
+            // ボタンが増えるなどUIが変更されるたびにアイコンを再スキャンする
+            useEffect(() => {
+                lucide.createIcons();
+            }); // 依存配列なしで毎回実行
+
+            return (
+                <div className="min-h-screen py-8 px-4 flex flex-col items-center">
+                    {/* ヘッダー・操作パネル */}
+                    <div className="w-full max-w-[1000px] mb-6 flex flex-col md:flex-row justify-between items-center gap-4">
+                        <div>
+                            <h1 className="text-2xl font-bold text-gray-800 flex items-center gap-2">
+                                <i data-lucide="grid-3x3" className="w-8 h-8 text-amber-500"></i>
+                                マンダラート・メーカー
+                            </h1>
+                            <p className="text-sm text-gray-500 mt-1">中央にメインの目標を書き、周囲に関連要素を埋めていきましょう</p>
+                        </div>
+                        <div className="flex gap-2 flex-wrap justify-center">
+                            <button onClick={handleClear} className="flex items-center gap-2 px-4 py-2 bg-gray-200 hover:bg-gray-300 text-gray-700 rounded shadow transition">
+                                <i data-lucide="trash-2" className="w-4 h-4"></i> クリア
+                            </button>
+                            <button onClick={copyAsText} className="flex items-center gap-2 px-4 py-2 bg-white border border-gray-300 hover:bg-gray-50 text-gray-700 rounded shadow transition">
+                                <i data-lucide="clipboard-list" className="w-4 h-4"></i> テキストコピー
+                            </button>
+                            <button onClick={saveAsImage} disabled={isExporting} className="flex items-center gap-2 px-4 py-2 bg-white border border-gray-300 hover:bg-gray-50 text-gray-700 rounded shadow transition">
+                                <i data-lucide="image" className="w-4 h-4"></i> PNG保存
+                            </button>
+                            <button onClick={saveAsPDF} disabled={isExporting} className="flex items-center gap-2 px-4 py-2 bg-amber-500 hover:bg-amber-600 text-white rounded shadow transition font-bold">
+                                <i data-lucide="file-down" className="w-4 h-4"></i> PDF保存
+                            </button>
+                        </div>
+                    </div>
+
+                    {/* メインエリア */}
+                    <div className="w-full overflow-x-auto pb-8 flex justify-center">
+                        <div 
+                            ref={mandalartRef} 
+                            className="mandalart-grid p-4 bg-white shadow-2xl rounded-lg border border-gray-200"
+                            style={{ minWidth: '800px' }} // 保存時のために最低幅を確保
+                        >
+                            {grids.map((grid, gridIdx) => {
+                                // gridIdx === 4 は中央の大テーマグリッド
+                                const isCenterGrid = gridIdx === 4;
+                                
+                                return (
+                                    <div key={gridIdx} className={`sub-grid ${isCenterGrid ? 'center-grid' : ''}`}>
+                                        {grid.map((cellText, cellIdx) => {
+                                            // cellIdx === 4 は各グリッドの中心セル
+                                            const isCenterCell = cellIdx === 4;
+                                            
+                                            // スタイルの決定
+                                            let cellClass = "cell";
+                                            if (isCenterGrid && isCenterCell) {
+                                                cellClass += " center-cell text-lg"; // ど真ん中（大目標）
+                                            } else if (!isCenterGrid && isCenterCell) {
+                                                cellClass += " outer-center-cell"; // 周囲グリッドの中心（中目標）
+                                            } else if (isCenterGrid && !isCenterCell) {
+                                                cellClass += " bg-amber-50"; // 中央グリッドの周囲（中目標の入力元）
+                                            }
+
+                                            // プレースホルダーの決定
+                                            let placeholder = "";
+                                            if (isCenterGrid && isCenterCell) placeholder = "メイン目標";
+                                            else if (isCenterGrid) placeholder = "サブ目標";
+                                            else if (isCenterCell) placeholder = "サブ目標";
+
+                                            return (
+                                                <div key={cellIdx} className={cellClass}>
+                                                    <textarea
+                                                        value={cellText}
+                                                        onChange={(e) => handleChange(gridIdx, cellIdx, e.target.value)}
+                                                        placeholder={placeholder}
+                                                        spellCheck="false"
+                                                    />
+                                                </div>
+                                            );
+                                        })}
+                                    </div>
+                                );
+                            })}
+                        </div>
+                    </div>
+                    
+                    <footer className="text-center text-gray-400 text-sm mt-8">
+                        © Mandalart Generator | Created with HTML & React
+                    </footer>
+                </div>
+            );
+        };
+
+        const root = ReactDOM.createRoot(document.getElementById('root'));
+        root.render(<App />);
+    </script>
+</body>
+</html>
